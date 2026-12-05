@@ -6,6 +6,10 @@ from app.database.connection import get_db
 from app.auth.router import router as auth_router
 from app.companies.router import router as companies_router
 from app.users.router import router as users_router
+from app.jobs.router import router as jobs_router
+from app.candidates.router import router as candidates_router
+from app.interviews.router import router as interviews_router
+from app.results.router import router as results_router
 
 app = fastapi.FastAPI(
     title="HireIQ Backend API",
@@ -14,13 +18,17 @@ app = fastapi.FastAPI(
 )
 
 
-# Register authentication APIs
+# Register APIs
 app.include_router(
     auth_router,
     prefix="/api/v1"
 )
 app.include_router(companies_router, prefix="/api/v1")
 app.include_router(users_router, prefix="/api/v1")
+app.include_router(jobs_router, prefix="/api/v1")
+app.include_router(candidates_router, prefix="/api/v1")
+app.include_router(interviews_router, prefix="/api/v1")
+app.include_router(results_router, prefix="/api/v1")
 
 @app.get("/")
 def root():

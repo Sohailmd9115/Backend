@@ -7,7 +7,15 @@ from sqlalchemy import pool # type: ignore
 from alembic import context
 
 from app.database.base import Base
-from app.models import Company, User, RefreshToken
+from app.models import (
+    Company,
+    User,
+    RefreshToken,
+    Job,
+    Candidate,
+    Interview,
+    InterviewResponse,
+)
 from app.core.config import settings
 
 

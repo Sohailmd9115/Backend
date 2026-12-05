@@ -61,6 +61,16 @@ def hash_refresh_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def create_invitation_token() -> str:
+    """Generate a cryptographically secure candidate invitation token."""
+    return secrets.token_urlsafe(32)
+
+
+def hash_invitation_token(token: str) -> str:
+    """Hash a candidate invitation token with SHA-256 for DB storage."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
 def get_refresh_token_expiry() -> datetime:
     # Store UTC time as a naive datetime to match the current DB column
     return datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(

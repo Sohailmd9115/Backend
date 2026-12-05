@@ -1,4 +1,9 @@
 
+import os
+
+os.environ.setdefault("DATABASE_URL", "sqlite://")
+os.environ.setdefault("JWT_SECRET_KEY", "test-secret-key-for-pytest-suite-32bytes-minimum")
+
 import pytest # type: ignore
 
 from sqlalchemy import create_engine # type: ignore
@@ -11,7 +16,15 @@ from app.database.base import Base
 from app.database.connection import get_db
 
 # Import all models so SQLAlchemy registers their tables
-from app.models import Company, User, RefreshToken
+from app.models import (
+    Candidate,
+    Company,
+    Interview,
+    InterviewResponse,
+    Job,
+    RefreshToken,
+    User,
+)
 
 
 @pytest.fixture
