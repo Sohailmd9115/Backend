@@ -15,6 +15,15 @@ from app.models import (
     Candidate,
     Interview,
     InterviewResponse,
+    Plan,
+    Subscription,
+    Payment,
+    Invoice,
+    CreditAccount,
+    CreditTransaction,
+    AIEvaluation,
+    Notification,
+    AuditLog,
 )
 from app.core.config import settings
 

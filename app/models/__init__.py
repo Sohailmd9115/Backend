@@ -5,3 +5,12 @@ from app.models.job import Job
 from app.models.candidate import Candidate
 from app.models.interview import Interview
 from app.models.interview_response import InterviewResponse
+from app.models.plan import Plan
+from app.models.subscription import Subscription
+from app.models.payment import Payment
+from app.models.invoice import Invoice
+from app.models.credit_account import CreditAccount
+from app.models.credit_transaction import CreditTransaction
+from app.models.ai_evaluation import AIEvaluation
+from app.models.notification import Notification
+from app.models.audit_log import AuditLog

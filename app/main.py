@@ -10,6 +10,13 @@ from app.jobs.router import router as jobs_router
 from app.candidates.router import router as candidates_router
 from app.interviews.router import router as interviews_router
 from app.results.router import router as results_router
+from app.dashboard.router import router as dashboard_router
+from app.subscriptions.router import router as subscriptions_router
+from app.billing.router import router as billing_router
+from app.ai.router import router as ai_router
+from app.notifications.router import router as notifications_router
+from app.audit.router import router as audit_router
+from app.analytics.router import router as analytics_router
 
 app = fastapi.FastAPI(
     title="HireIQ Backend API",
@@ -29,7 +36,13 @@ app.include_router(jobs_router, prefix="/api/v1")
 app.include_router(candidates_router, prefix="/api/v1")
 app.include_router(interviews_router, prefix="/api/v1")
 app.include_router(results_router, prefix="/api/v1")
-
+app.include_router(dashboard_router, prefix="/api/v1")
+app.include_router(subscriptions_router, prefix="/api/v1")
+app.include_router(billing_router, prefix="/api/v1")
+app.include_router(ai_router, prefix="/api/v1")
+app.include_router(notifications_router, prefix="/api/v1")
+app.include_router(audit_router, prefix="/api/v1")
+app.include_router(analytics_router, prefix="/api/v1")
 @app.get("/")
 def root():
     return {
