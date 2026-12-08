@@ -1,11 +1,32 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy.orm import Session, joinedload
+
+import os
+import tempfile
+
+from fastapi import ( # type: ignore
+    APIRouter,
+    Depends,
+    HTTPException,
+    Query,
+    status,
+    UploadFile,
+    File,
+    Form,
+)
+from sqlalchemy.orm import Session, joinedload # type: ignore
+
+from starlette.concurrency import run_in_threadpool # type: ignore
 
 from app.ai.service import (
     evaluate_interview_payload,
     generate_questions_payload,
     get_ai_provider_status,
     screen_candidate_payload,
+)
+from app.ai.document_intelligence.pipeline import process_documents
+from app.ai.document_intelligence.ai_integration import (
+    resume_ai,
+    jd_ai,
+    cloud_embeddings,
 )
 from app.audit.service import record_audit_log
 from app.auth.dependencies import get_all_admins
@@ -19,6 +40,7 @@ from app.database.connection import get_db
 from app.models import (
     AIEvaluation,
     Candidate,
+    DocumentAnalysis,
     Interview,
     Job,
     User,
@@ -41,6 +63,10 @@ router = APIRouter(
 )
 
 
+# ---------------------------------------------------------
+# EXISTING AI SERVICE STATUS
+# ---------------------------------------------------------
+
 @router.get("/status")
 def ai_service_status(
     current_user: User = Depends(get_all_admins),
@@ -51,6 +77,70 @@ def ai_service_status(
         "data": get_ai_provider_status(),
     }
 
+
+
+
+
+
+# ---------------------------------------------------------
+# GET SAVED DOCUMENT ANALYSES
+# ---------------------------------------------------------
+
+@router.get("/document-analyses")
+def get_document_analyses(
+    company_id: int | None = None,
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_all_admins),
+):
+    scoped_company_id = resolve_company_scope(
+        current_user,
+        requested_company_id=company_id,
+        require_for_write=False,
+    )
+
+    query = db.query(DocumentAnalysis)
+
+    if scoped_company_id is not None:
+        query = query.filter(
+            DocumentAnalysis.company_id == scoped_company_id
+        )
+
+    analyses = (
+        query.order_by(DocumentAnalysis.created_at.desc())
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
+
+    return {
+        "success": True,
+        "message": "Document analyses retrieved successfully",
+        "data": [
+            {
+                "id": item.id,
+                "company_id": item.company_id,
+                "created_by": item.created_by,
+                "filename": item.filename,
+                "file_type": item.file_type,
+                "ats_score": item.ats_score,
+                "relevance_score": item.relevance_score,
+                "analysis_result": item.analysis_result,
+                "created_at": item.created_at,
+            }
+            for item in analyses
+        ],
+        "pagination": {
+            "skip": skip,
+            "limit": limit,
+            "returned": len(analyses),
+        },
+    }
+
+# ---------------------------------------------------------
+# EXISTING AI CANDIDATE SCREENING
+# ---------------------------------------------------------
 
 @router.post("/evaluate-interview/{interview_id}", status_code=status.HTTP_201_CREATED)
 def ai_evaluate_interview(
@@ -191,8 +281,10 @@ def ai_evaluate_interview(
         "data": AIEvaluationResponse.model_validate(evaluation).model_dump(),
     }
 
-
-@router.post("/screen-candidate/{candidate_id}", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/screen-candidate/{candidate_id}",
+    status_code=status.HTTP_201_CREATED,
+)
 def ai_screen_candidate(
     candidate_id: int,
     request: AICandidateScreenRequest = AICandidateScreenRequest(),
@@ -205,6 +297,7 @@ def ai_screen_candidate(
         .filter(Candidate.id == candidate_id)
         .first()
     )
+
     if not candidate:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -215,6 +308,7 @@ def ai_screen_candidate(
     get_active_company_or_404(db, candidate.company_id)
 
     credits_used = 0
+
     if request.consume_credits and request.credit_cost > 0:
         apply_credit_change(
             db,
@@ -261,6 +355,7 @@ def ai_screen_candidate(
         status="COMPLETED",
         created_by=current_user.id,
     )
+
     db.add(evaluation)
     db.flush()
 
@@ -272,10 +367,14 @@ def ai_screen_candidate(
         company_id=candidate.company_id,
         actor=current_user,
         description=(
-            f"AI resume screening #{evaluation.id} completed for candidate #{candidate.id} "
+            f"AI resume screening #{evaluation.id} completed "
+            f"for candidate #{candidate.id} "
             f"(score={evaluation.overall_score})"
         ),
-        metadata={"candidate_id": candidate.id, "credits_used": credits_used},
+        metadata={
+            "candidate_id": candidate.id,
+            "credits_used": credits_used,
+        },
     )
 
     db.commit()
@@ -288,6 +387,10 @@ def ai_screen_candidate(
     }
 
 
+# ---------------------------------------------------------
+# EXISTING AI QUESTION GENERATION
+# ---------------------------------------------------------
+
 @router.post("/generate-questions")
 def ai_generate_questions(
     request: AIQuestionGenerateRequest,
@@ -295,14 +398,21 @@ def ai_generate_questions(
     current_user: User = Depends(get_all_admins),
 ):
     job = None
+
     if request.job_id is not None:
         job = db.query(Job).filter(Job.id == request.job_id).first()
+
         if not job:
-            raise HTTPException(status_code=404, detail="Job not found")
+            raise HTTPException(
+                status_code=404,
+                detail="Job not found",
+            )
+
         verify_company_resource_access(current_user, job.company_id)
         get_active_company_or_404(db, job.company_id)
 
     job_title = request.job_title or (job.title if job else None)
+
     if not job_title:
         raise HTTPException(
             status_code=422,
@@ -310,12 +420,16 @@ def ai_generate_questions(
         )
 
     if request.consume_credits and request.credit_cost > 0:
-        target_company_id = job.company_id if job else current_user.company_id
+        target_company_id = (
+            job.company_id if job else current_user.company_id
+        )
+
         if target_company_id is None:
             raise HTTPException(
                 status_code=422,
                 detail="job_id is required to deduct company credits",
             )
+
         apply_credit_change(
             db,
             company_id=target_company_id,
@@ -331,7 +445,9 @@ def ai_generate_questions(
         job_title=job_title,
         requirements=request.requirements or (job.requirements if job else None),
         description=request.description or (job.description if job else None),
-        experience_level=request.experience_level or (job.experience_level if job else None),
+        experience_level=request.experience_level or (
+            job.experience_level if job else None
+        ),
         count=request.count,
     )
 
@@ -342,8 +458,12 @@ def ai_generate_questions(
         entity_id=job.id if job else None,
         company_id=job.company_id if job else current_user.company_id,
         actor=current_user,
-        description=f"Generated {len(result.get('questions', []))} AI interview questions for {job_title}",
+        description=(
+            f"Generated {len(result.get('questions', []))} "
+            f"AI interview questions for {job_title}"
+        ),
     )
+
     db.commit()
 
     return {
@@ -352,6 +472,10 @@ def ai_generate_questions(
         "data": result,
     }
 
+
+# ---------------------------------------------------------
+# EXISTING AI EVALUATION LIST
+# ---------------------------------------------------------
 
 @router.get("/evaluations")
 def list_ai_evaluations(
@@ -372,21 +496,41 @@ def list_ai_evaluations(
         requested_company_id=company_id,
         require_for_write=False,
     )
+
     query = db.query(AIEvaluation)
+
     if scoped_company_id is not None:
-        query = query.filter(AIEvaluation.company_id == scoped_company_id)
+        query = query.filter(
+            AIEvaluation.company_id == scoped_company_id
+        )
+
     if job_id is not None:
         query = query.filter(AIEvaluation.job_id == job_id)
+
     if candidate_id is not None:
-        query = query.filter(AIEvaluation.candidate_id == candidate_id)
+        query = query.filter(
+            AIEvaluation.candidate_id == candidate_id
+        )
+
     if interview_id is not None:
-        query = query.filter(AIEvaluation.interview_id == interview_id)
+        query = query.filter(
+            AIEvaluation.interview_id == interview_id
+        )
+
     if evaluation_type is not None:
-        query = query.filter(AIEvaluation.evaluation_type == evaluation_type)
+        query = query.filter(
+            AIEvaluation.evaluation_type == evaluation_type
+        )
+
     if recommendation is not None:
-        query = query.filter(AIEvaluation.recommendation == recommendation)
+        query = query.filter(
+            AIEvaluation.recommendation == recommendation
+        )
+
     if min_score is not None:
-        query = query.filter(AIEvaluation.overall_score >= min_score)
+        query = query.filter(
+            AIEvaluation.overall_score >= min_score
+        )
 
     evaluations = (
         query.order_by(AIEvaluation.id.desc())
@@ -394,6 +538,7 @@ def list_ai_evaluations(
         .limit(limit)
         .all()
     )
+
     return {
         "success": True,
         "message": "AI evaluation results retrieved successfully",
@@ -403,6 +548,10 @@ def list_ai_evaluations(
         ],
     }
 
+
+# ---------------------------------------------------------
+# EXISTING GET SINGLE AI EVALUATION
+# ---------------------------------------------------------
 
 @router.get("/evaluations/{evaluation_id}")
 def get_ai_evaluation(
@@ -415,21 +564,37 @@ def get_ai_evaluation(
         .filter(AIEvaluation.id == evaluation_id)
         .first()
     )
+
     if not evaluation:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="AI evaluation not found",
         )
-    verify_company_resource_access(current_user, evaluation.company_id)
 
-    candidate = db.query(Candidate).filter(Candidate.id == evaluation.candidate_id).first()
-    job = db.query(Job).filter(Job.id == evaluation.job_id).first()
+    verify_company_resource_access(
+        current_user,
+        evaluation.company_id,
+    )
+
+    candidate = (
+        db.query(Candidate)
+        .filter(Candidate.id == evaluation.candidate_id)
+        .first()
+    )
+
+    job = (
+        db.query(Job)
+        .filter(Job.id == evaluation.job_id)
+        .first()
+    )
 
     return {
         "success": True,
         "message": "AI evaluation retrieved successfully",
         "data": {
-            "evaluation": AIEvaluationResponse.model_validate(evaluation).model_dump(),
+            "evaluation": AIEvaluationResponse.model_validate(
+                evaluation
+            ).model_dump(),
             "candidate": (
                 {
                     "id": candidate.id,
@@ -454,6 +619,10 @@ def get_ai_evaluation(
     }
 
 
+# ---------------------------------------------------------
+# EXISTING CANDIDATE AI AND INTERVIEW EVALUATIONS
+# ---------------------------------------------------------
+
 @router.get("/candidates/{candidate_id}/evaluations")
 def get_candidate_ai_and_interview_evaluations(
     candidate_id: int,
@@ -464,17 +633,24 @@ def get_candidate_ai_and_interview_evaluations(
         db.query(Candidate)
         .options(
             joinedload(Candidate.job),
-            joinedload(Candidate.interviews).joinedload(Interview.responses),
+            joinedload(Candidate.interviews).joinedload(
+                Interview.responses
+            ),
         )
         .filter(Candidate.id == candidate_id)
         .first()
     )
+
     if not candidate:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Candidate not found",
         )
-    verify_company_resource_access(current_user, candidate.company_id)
+
+    verify_company_resource_access(
+        current_user,
+        candidate.company_id,
+    )
 
     ai_evals = (
         db.query(AIEvaluation)
@@ -482,8 +658,11 @@ def get_candidate_ai_and_interview_evaluations(
         .order_by(AIEvaluation.id.desc())
         .all()
     )
+
     sorted_interviews = sorted(
-        candidate.interviews, key=lambda item: item.id, reverse=True
+        candidate.interviews,
+        key=lambda item: item.id,
+        reverse=True,
     )
 
     return {
@@ -492,7 +671,9 @@ def get_candidate_ai_and_interview_evaluations(
         "data": {
             "candidate_id": candidate.id,
             "full_name": candidate.full_name,
-            "job_title": candidate.job.title if candidate.job else None,
+            "job_title": (
+                candidate.job.title if candidate.job else None
+            ),
             "ai_evaluations": [
                 AIEvaluationResponse.model_validate(e).model_dump()
                 for e in ai_evals
@@ -503,3 +684,131 @@ def get_candidate_ai_and_interview_evaluations(
             ],
         },
     }
+
+
+# ---------------------------------------------------------
+# NEW DOCUMENT INTELLIGENCE API
+# ---------------------------------------------------------
+
+@router.post("/analyze-document")
+async def analyze_document(
+    resume: UploadFile = File(...),
+    job_description: str = Form(...),
+    company_id: int | None = Form(default=None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_all_admins),
+):
+    MAX_FILE_SIZE = 10 * 1024 * 1024
+    temp_path = None
+
+    try:
+        # 1. Validate company access
+        scoped_company_id = resolve_company_scope(
+            current_user,
+            requested_company_id=company_id,
+            require_for_write=True,
+        )
+
+        if scoped_company_id is None:
+            raise HTTPException(
+                status_code=422,
+                detail="A valid company ID is required",
+            )
+
+        get_active_company_or_404(
+            db,
+            scoped_company_id,
+        )
+
+        # 2. Validate job description
+        if not job_description.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Job description cannot be empty",
+            )
+
+        # 3. Validate file extension
+        filename = resume.filename or ""
+        extension = os.path.splitext(filename)[1].lower()
+
+        if extension not in (".pdf", ".docx"):
+            raise HTTPException(
+                status_code=400,
+                detail="Only PDF and DOCX files are supported",
+            )
+
+        # 4. Read file and validate size
+        file_content = await resume.read(MAX_FILE_SIZE + 1)
+
+        if not file_content:
+            raise HTTPException(
+                status_code=400,
+                detail="Uploaded resume is empty",
+            )
+
+        if len(file_content) > MAX_FILE_SIZE:
+            raise HTTPException(
+                status_code=413,
+                detail="Resume file must not exceed 10 MB",
+            )
+
+        # 5. Save resume temporarily
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            suffix=extension,
+            delete=False,
+        ) as temp_file:
+            temp_file.write(file_content)
+            temp_path = temp_file.name
+
+        # 6. Execute document analysis
+        result = await run_in_threadpool(
+            process_documents,
+            temp_path,
+            job_description,
+            resume_ai,
+            jd_ai,
+            cloud_embeddings,
+        )
+
+        # 7. Return result
+        return {
+            "success": True,
+            "message": "Document analysis completed successfully",
+            "company_id": scoped_company_id,
+            "data": result,
+        }
+
+    except HTTPException:
+        raise
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=422,
+            detail=str(error),
+        ) from None
+
+    except RuntimeError:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "AI providers are currently unavailable. "
+                "Please try again later."
+            ),
+        ) from None
+
+    except Exception:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "Document analysis failed. "
+                "Please check the AI provider configuration."
+            ),
+        ) from None
+
+    finally:
+        # 8. Remove temporary resume file
+        if temp_path and os.path.exists(temp_path):
+            os.remove(temp_path)
+
+        await resume.close()

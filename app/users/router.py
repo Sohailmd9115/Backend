@@ -1,7 +1,7 @@
 
 from fastapi import APIRouter, Depends, HTTPException, status # pyright: ignore[reportMissingImports]
 from sqlalchemy.orm import Session # type: ignore
-
+from sqlalchemy.exc import IntegrityError # type: ignore
 from app.database.connection import get_db
 from app.models import User
 from app.auth.dependencies import get_current_user
@@ -212,4 +212,42 @@ def update_user_status(
         "success": True,
         "message": "User status updated successfully",
         "data": UserResponse.model_validate(user).model_dump()
+    }
+@router.delete("/{user_id}")
+def delete_user(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    user = db.query(User).filter(User.id == user_id).first()
+
+    if not user:
+        raise HTTPException(
+            status_code=404,
+            detail="User not found"
+        )
+
+    check_user_access(current_user, user)
+
+    if user.id == current_user.id:
+        raise HTTPException(
+            status_code=400,
+            detail="You cannot delete your own account"
+        )
+
+    try:
+        db.delete(user)
+        db.commit()
+
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot delete user because related records exist"
+        )
+
+    return {
+        "success": True,
+        "message": "User deleted successfully",
+        "user_id": user_id
     }

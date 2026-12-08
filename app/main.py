@@ -1,6 +1,7 @@
-import fastapi # type: ignore
-from sqlalchemy import text # type: ignore
-from sqlalchemy.orm import Session # type: ignore
+import fastapi  # type: ignore
+from sqlalchemy import text  # type: ignore
+from sqlalchemy.orm import Session  # type: ignore
+from fastapi.middleware.cors import CORSMiddleware  # type: ignore
 
 from app.database.connection import get_db
 from app.auth.router import router as auth_router
@@ -18,6 +19,8 @@ from app.notifications.router import router as notifications_router
 from app.audit.router import router as audit_router
 from app.analytics.router import router as analytics_router
 
+
+# Initialize FastAPI
 app = fastapi.FastAPI(
     title="HireIQ Backend API",
     description="Core backend services for HireIQ",
@@ -25,11 +28,21 @@ app = fastapi.FastAPI(
 )
 
 
-# Register APIs
-app.include_router(
-    auth_router,
-    prefix="/api/v1"
+# CORS Configuration
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5132",
+        "http://127.0.0.1:5132",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
+
+
+# Register APIs
+app.include_router(auth_router, prefix="/api/v1")
 app.include_router(companies_router, prefix="/api/v1")
 app.include_router(users_router, prefix="/api/v1")
 app.include_router(jobs_router, prefix="/api/v1")
@@ -43,6 +56,9 @@ app.include_router(ai_router, prefix="/api/v1")
 app.include_router(notifications_router, prefix="/api/v1")
 app.include_router(audit_router, prefix="/api/v1")
 app.include_router(analytics_router, prefix="/api/v1")
+
+
+# Root API
 @app.get("/")
 def root():
     return {
@@ -51,6 +67,7 @@ def root():
     }
 
 
+# Health Check API
 @app.get("/health")
 def health():
     return {
@@ -59,6 +76,7 @@ def health():
     }
 
 
+# Database Check API
 @app.get("/db-check")
 def database_check(db: Session = fastapi.Depends(get_db)):
     db.execute(text("SELECT 1"))
@@ -67,4 +85,3 @@ def database_check(db: Session = fastapi.Depends(get_db)):
         "success": True,
         "message": "PostgreSQL connected successfully"
     }
-

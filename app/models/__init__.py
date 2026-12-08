@@ -14,3 +14,4 @@ from app.models.credit_transaction import CreditTransaction
 from app.models.ai_evaluation import AIEvaluation
 from app.models.notification import Notification
 from app.models.audit_log import AuditLog
+from app.models.document_analysis import DocumentAnalysis
