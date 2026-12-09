@@ -25,6 +25,7 @@ from app.models import (
     Notification,
     AuditLog,
     DocumentAnalysis,
+    DemoBooking,
 )
 from app.core.config import settings
 

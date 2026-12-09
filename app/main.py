@@ -18,6 +18,7 @@ from app.ai.router import router as ai_router
 from app.notifications.router import router as notifications_router
 from app.audit.router import router as audit_router
 from app.analytics.router import router as analytics_router
+from app.demo_bookings.router import router as demo_bookings_router
 
 
 # Initialize FastAPI
@@ -56,6 +57,7 @@ app.include_router(ai_router, prefix="/api/v1")
 app.include_router(notifications_router, prefix="/api/v1")
 app.include_router(audit_router, prefix="/api/v1")
 app.include_router(analytics_router, prefix="/api/v1")
+app.include_router(demo_bookings_router, prefix='/api/v1')
 
 
 # Root API

@@ -15,3 +15,4 @@ from app.models.ai_evaluation import AIEvaluation
 from app.models.notification import Notification
 from app.models.audit_log import AuditLog
 from app.models.document_analysis import DocumentAnalysis
+from app.models.demo_booking import DemoBooking
