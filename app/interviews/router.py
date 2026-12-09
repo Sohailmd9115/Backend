@@ -11,6 +11,8 @@ from app.core.permissions import (
     verify_company_resource_access,
 )
 from app.database.connection import get_db
+from app.core.config import settings
+from app.notifications.service import send_email_if_configured
 from app.models import Candidate, Interview, InterviewResponse, User
 from app.schemas.interview import (
     InterviewCreate,
@@ -64,6 +66,43 @@ def _issue_invitation(
         interview.candidate.recruitment_status = "INVITED"
 
     return raw_token, expires_at
+def _send_interview_invitation_email(
+    interview: Interview,
+    token: str,
+) -> tuple[bool, str | None]:
+    candidate = interview.candidate
+    job = interview.job
+
+    invitation_url = (
+        f"{settings.FRONTEND_BASE_URL.rstrip('/')}/interview/{token}"
+    )
+
+    subject = "Your HireIQ Interview Invitation"
+
+    body = f"""Hello {candidate.full_name},
+
+You have been invited to attend an interview.
+
+Job Role: {job.title}
+Interview Date and Time: {interview.scheduled_at.strftime('%d-%m-%Y %I:%M %p')}
+Duration: {interview.duration_minutes} minutes
+Interview Type: {interview.interview_type}
+
+Click the link below to attend your interview:
+
+{invitation_url}
+
+Please keep this link private.
+
+Regards,
+HireIQ Team
+"""
+
+    return send_email_if_configured(
+        recipient_email=candidate.email,
+        subject=subject,
+        body=body,
+    )
 
 
 def _get_valid_session_interview(db: Session, token: str) -> Interview:
@@ -297,8 +336,11 @@ def schedule_interview(
     current_user: User = Depends(get_all_admins),
 ):
     candidate = (
-        db.query(Candidate).filter(Candidate.id == request.candidate_id).first()
+        db.query(Candidate)
+        .filter(Candidate.id == request.candidate_id)
+        .first()
     )
+
     if not candidate:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -318,14 +360,23 @@ def schedule_interview(
         interview_type=request.interview_type,
         status="SCHEDULED",
     )
+
     interview.candidate = candidate
 
     invitation_data = None
+    raw_token = None
+
     if request.generate_invitation:
-        raw_token, expires_at = _issue_invitation(interview, request.expires_in_hours)
+        raw_token, expires_at = _issue_invitation(
+            interview,
+            request.expires_in_hours,
+        )
+
         invitation_data = {
             "invitation_token": raw_token,
-            "invitation_url": f"/api/v1/interviews/session/{raw_token}",
+            "invitation_url": (
+                f"{settings.FRONTEND_BASE_URL.rstrip('/')}/interview/{raw_token}"
+            ),
             "expires_at": expires_at,
         }
 
@@ -333,7 +384,19 @@ def schedule_interview(
     db.commit()
     db.refresh(interview)
 
+    if raw_token:
+        email_sent, email_error = _send_interview_invitation_email(
+            interview,
+            raw_token,
+        )
+
+        invitation_data["email_sent"] = email_sent
+
+        if not email_sent:
+            invitation_data["email_error"] = email_error
+
     payload = InterviewOut.model_validate(interview).model_dump()
+
     if invitation_data:
         payload["invitation"] = invitation_data
 
@@ -342,7 +405,6 @@ def schedule_interview(
         "message": "Interview scheduled successfully",
         "data": payload,
     }
-
 
 @router.get("/")
 def list_interviews(
@@ -466,15 +528,20 @@ def generate_interview_invitation(
 ):
     interview = (
         db.query(Interview)
-        .options(joinedload(Interview.candidate))
+        .options(
+            joinedload(Interview.candidate),
+            joinedload(Interview.job),
+        )
         .filter(Interview.id == interview_id)
         .first()
     )
+
     if not interview:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Interview not found",
         )
+
     verify_company_resource_access(current_user, interview.company_id)
 
     if interview.status in ("COMPLETED", "CANCELLED"):
@@ -483,22 +550,38 @@ def generate_interview_invitation(
             detail=f"Cannot generate invitation for a {interview.status} interview",
         )
 
-    raw_token, expires_at = _issue_invitation(interview, request.expires_in_hours)
+    raw_token, expires_at = _issue_invitation(
+        interview,
+        request.expires_in_hours,
+    )
+
     db.commit()
     db.refresh(interview)
+
+    email_sent, email_error = _send_interview_invitation_email(
+        interview,
+        raw_token,
+    )
+
+    invitation_data = {
+        "interview_id": interview.id,
+        "invitation_token": raw_token,
+        "invitation_url": (
+            f"{settings.FRONTEND_BASE_URL.rstrip('/')}/interview/{raw_token}"
+        ),
+        "expires_at": expires_at,
+        "status": interview.status,
+        "email_sent": email_sent,
+    }
+
+    if not email_sent:
+        invitation_data["email_error"] = email_error
 
     return {
         "success": True,
         "message": "Invitation link generated successfully",
-        "data": {
-            "interview_id": interview.id,
-            "invitation_token": raw_token,
-            "invitation_url": f"/api/v1/interviews/session/{raw_token}",
-            "expires_at": expires_at,
-            "status": interview.status,
-        },
+        "data": invitation_data,
     }
-
 
 @router.patch("/{interview_id}/evaluate")
 def evaluate_interview(

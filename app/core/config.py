@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     SMTP_PASSWORD: str | None = None
     SMTP_FROM_EMAIL: str | None = None
     SMTP_USE_TLS: bool = True
+    FRONTEND_BASE_URL: str = "https://paralyses-subfloor-overdraft.ngrok-free.dev"
 
     model_config = SettingsConfigDict(
         env_file=BASE_DIR / ".env",
